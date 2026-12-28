@@ -1,36 +1,50 @@
-// Sandbox entrypoint for the Solstice Perp Drift entry (make.fun program/v1, Node 22, stdlib only).
-// The grader runs this with no network and no secrets: it stages PREDICTED.json at /bot and expects
-// the same file at /output, byte for byte. Live trading is done by node/trader.mjs on our own host.
-
-import { copyFileSync, readFileSync, mkdirSync, statSync } from 'node:fs';
+// Tideline Basis Desk — program/v1 entrypoint (make.fun predicted-crypto-week-02).
+// The grader runs this offline: it stages the signed bind at MAKEFUN_BOT_DIR and expects the very
+// same bytes under MAKEFUN_OUTPUT_DIR. Live trading runs separately in node/desk.mjs on our host.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const botDir = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const source = join(botDir, 'PREDICTED.json');
-const target = join(outDir, 'PREDICTED.json');
+const inbound = join(process.env.MAKEFUN_BOT_DIR ?? '/bot', 'PREDICTED.json');
+const outboundDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const outbound = join(outboundDir, 'PREDICTED.json');
 
-mkdirSync(outDir, { recursive: true });
-
-// Refuse to hand the grader a bind file that cannot be the one we signed: it must parse, name a
-// handle and carry both the resting order and its receipt.
-const text = readFileSync(source, 'utf8');
-const bind = JSON.parse(text);
-if (typeof bind.handle !== 'string' || !bind.handle) {
-  throw new Error('PREDICTED.json carries no handle');
-}
-if (!bind.order || typeof bind.order !== 'object' || !bind.order.client_order_id) {
-  throw new Error('PREDICTED.json carries no resting bind order');
-}
-if (!bind.receipt || typeof bind.receipt !== 'object' || !bind.receipt.signature) {
-  throw new Error('PREDICTED.json carries no signed receipt');
-}
-if (!/^mf1:[a-z2-7]{40}$/.test(String(bind.order.client_order_id))) {
-  throw new Error('bind order id is not the mf1:<40 base32> nonce');
+function sha256(payload: string): string {
+  return createHash('sha256').update(payload, 'utf8').digest('hex');
 }
 
-copyFileSync(source, target);
-if (statSync(target).size !== Buffer.byteLength(text, 'utf8')) {
-  throw new Error('PREDICTED.json did not copy whole');
+function assertBind(payload: string, object: Record<string, any>): void {
+  if (typeof object.handle !== 'string' || object.handle.length === 0) {
+    throw new Error('bind receipt has no handle');
+  }
+  const order = object.order;
+  const receipt = object.receipt;
+  if (!order || typeof order !== 'object' || typeof order.client_order_id !== 'string') {
+    throw new Error('bind receipt has no resting order');
+  }
+  if (!receipt || typeof receipt !== 'object' || typeof receipt.signature !== 'string') {
+    throw new Error('bind receipt is unsigned');
+  }
+  const nonce = /^mf1:[a-z2-7]{40}$/;
+  if (!nonce.test(order.client_order_id)) {
+    throw new Error('bind order id is not a mf1 nonce');
+  }
+  if (sha256(payload).length !== 64) {
+    throw new Error('sha256 digest is malformed');
+  }
 }
-console.log(`staged PREDICTED.json for @${bind.handle} (${statSync(target).size} bytes)`);
+
+function stage(): void {
+  const payload = readFileSync(inbound, 'utf8');
+  const parsed = JSON.parse(payload);
+  assertBind(payload, parsed);
+  mkdirSync(outboundDir, { recursive: true });
+  writeFileSync(outbound, payload, 'utf8');
+  const landed = readFileSync(outbound, 'utf8');
+  if (sha256(landed) !== sha256(payload)) {
+    throw new Error('staged copy differs from the bind receipt');
+  }
+  console.log(`staged ${parsed.handle} · ${Buffer.byteLength(payload, 'utf8')} bytes`);
+}
+
+stage();
