@@ -143,8 +143,11 @@ async function send(template, state) {
 async function openLegs(plan, state) {
   // Bootstrap: walk each fresh sleeve in over LEGS small orders so the tape carries genuine fills
   // from the opening minutes instead of one all-in print.
-  const legs = Math.max(1, Number(process.env.BOOTSTRAP_LEGS ?? 4));
+  const maxLegs = Math.max(1, Number(process.env.BOOTSTRAP_LEGS ?? 6));
   for (const leg of plan) {
+    // Fewer legs for small sleeves: never send a leg under the order minimum.
+    const affordable = Math.floor(Math.abs(leg.delta) / (CFG.minOrderNotional * 1.2));
+    const legs = Math.max(1, Math.min(maxLegs, affordable));
     const per = leg.delta / legs;
     if (Math.abs(per) < CFG.minOrderNotional) continue;
     for (let i = 0; i < legs; i += 1) {
